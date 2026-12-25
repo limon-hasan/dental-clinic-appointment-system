@@ -1,5 +1,6 @@
 import {
     BadRequestException,
+    ConflictException,
     ForbiddenException,
     Injectable,
     NotFoundException,
@@ -11,10 +12,16 @@ import {
     AvailableSlotsQueryDto,
     ListAppointmentsQueryDto,
 } from './dto/appointment-query.dto';
+import { CreateAppointmentDto } from './dto/create-appointment.dto';
+import {
+    UpdateAppointmentDto,
+    UpdateAppointmentStatusDto,
+} from './dto/update-appointment.dto';
 import {
     dhakaDateStringToUtcRange,
     dhakaDateTimeToUtc,
     formatMinutesToTime,
+    getDhakaDateParts,
     parseTimeToMinutes,
     rangesOverlap,
 } from './utils/clinic-time.util';
@@ -25,6 +32,26 @@ export const ACTIVE_APPOINTMENT_STATUSES: AppointmentStatus[] = [
     AppointmentStatus.CHECKED_IN,
     AppointmentStatus.COMPLETED,
 ];
+
+// কোন স্ট্যাটাস থেকে কোন স্ট্যাটাসে যাওয়া বৈধ তার ম্যাপ
+const ALLOWED_STATUS_TRANSITIONS: Record<
+    AppointmentStatus,
+    AppointmentStatus[]
+> = {
+    [AppointmentStatus.BOOKED]: [
+        AppointmentStatus.CHECKED_IN,
+        AppointmentStatus.CANCELLED,
+        AppointmentStatus.NO_SHOW,
+    ],
+    [AppointmentStatus.CHECKED_IN]: [
+        AppointmentStatus.COMPLETED,
+        AppointmentStatus.CANCELLED,
+        AppointmentStatus.NO_SHOW,
+    ],
+    [AppointmentStatus.COMPLETED]: [],
+    [AppointmentStatus.CANCELLED]: [],
+    [AppointmentStatus.NO_SHOW]: [],
+};
 
 const SLOT_STEP_MINUTES = 15;
 
@@ -123,13 +150,127 @@ export class AppointmentsService {
         };
     }
 
+    // ট্রানজ্যাকশনের ভেতরে ডেন্টিস্ট লক করার পর সব বিজনেস রুল ও ওভারল্যাপ চেক করার হেল্পার
+    private async validateSlotAndCheckConflict(
+        tx: Prisma.TransactionClient,
+        params: {
+            dentistId: string;
+            patientId: string;
+            startTime: Date;
+            durationMinutes: number;
+            excludeAppointmentId?: string;
+        },
+    ): Promise<Date> {
+        const {
+            dentistId,
+            patientId,
+            startTime,
+            durationMinutes,
+            excludeAppointmentId,
+        } = params;
+
+        if (Number.isNaN(startTime.getTime())) {
+            throw new BadRequestException('Invalid startTime provided');
+        }
+
+        if (startTime.getTime() < Date.now()) {
+            throw new BadRequestException(
+                'Cannot schedule an appointment in the past',
+            );
+        }
+
+        const endTime = new Date(startTime.getTime() + durationMinutes * 60 * 1000);
+
+        const startParts = getDhakaDateParts(startTime);
+        const endParts = getDhakaDateParts(endTime);
+
+        if (startParts.dateString !== endParts.dateString) {
+            throw new BadRequestException(
+                'Appointment must start and end on the same clinic day',
+            );
+        }
+
+        // ১. ডেন্টিস্টের ওই বারের ওয়ার্কিং আওয়ার ও ব্রেক চেক
+        const daySchedule = await tx.workingHours.findUnique({
+            where: {
+                dentistId_dayOfWeek: {
+                    dentistId,
+                    dayOfWeek: startParts.dayOfWeek,
+                },
+            },
+        });
+
+        if (!daySchedule || !daySchedule.isWorking) {
+            throw new BadRequestException('Dentist is not working on this day');
+        }
+
+        const startMin = startParts.minutesFromMidnight;
+        const endMin = endParts.minutesFromMidnight;
+        const workStartMin = parseTimeToMinutes(daySchedule.startTime);
+        const workEndMin = parseTimeToMinutes(daySchedule.endTime);
+
+        if (startMin < workStartMin || endMin > workEndMin) {
+            throw new BadRequestException(
+                `Selected time is outside dentist working hours (${daySchedule.startTime} - ${daySchedule.endTime})`,
+            );
+        }
+
+        if (daySchedule.breakStart && daySchedule.breakEnd) {
+            const breakStartMin = parseTimeToMinutes(daySchedule.breakStart);
+            const breakEndMin = parseTimeToMinutes(daySchedule.breakEnd);
+
+            if (rangesOverlap(startMin, endMin, breakStartMin, breakEndMin)) {
+                throw new BadRequestException(
+                    `Selected time overlaps with dentist break (${daySchedule.breakStart} - ${daySchedule.breakEnd})`,
+                );
+            }
+        }
+
+        // ২. একই ডেন্টিস্টের অন্য কোনো সক্রিয় অ্যাপয়েন্টমেন্টের সাথে ওভারল্যাপ চেক
+        const dentistConflict = await tx.appointment.findFirst({
+            where: {
+                dentistId,
+                status: { in: ACTIVE_APPOINTMENT_STATUSES },
+                ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+                startTime: { lt: endTime },
+                endTime: { gt: startTime },
+            },
+            select: { id: true },
+        });
+
+        if (dentistConflict) {
+            throw new ConflictException(
+                'This time slot overlaps with an existing appointment for this dentist',
+            );
+        }
+
+        // ৩. একই রোগীর একই সময়ে অন্য অ্যাপয়েন্টমেন্ট আছে কি না চেক
+        const patientConflict = await tx.appointment.findFirst({
+            where: {
+                patientId,
+                status: { in: ACTIVE_APPOINTMENT_STATUSES },
+                ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+                startTime: { lt: endTime },
+                endTime: { gt: startTime },
+            },
+            select: { id: true },
+        });
+
+        if (patientConflict) {
+            throw new ConflictException(
+                'This patient already has an overlapping appointment at this time',
+            );
+        }
+
+        return endTime;
+    }
+
     async findAll(
         query: ListAppointmentsQueryDto,
         currentUser: AuthenticatedUser,
     ) {
         const where: Prisma.AppointmentWhereInput = {};
 
-        // ডেন্টিস্ট হলে শুধু নিজের অ্যাপয়েন্টমেন্টই দেখতে পারবে
         if (currentUser.role === Role.DENTIST) {
             if (!currentUser.dentistId) {
                 throw new ForbiddenException('Dentist profile not linked to account');
@@ -143,7 +284,6 @@ export class AppointmentsService {
             where.status = query.status;
         }
 
-        // দিন অথবা সপ্তাহের (date range) ফিল্টার
         if (query.date) {
             const { startUtc, endUtc } = dhakaDateStringToUtcRange(query.date);
             where.startTime = { gte: startUtc, lte: endUtc };
@@ -196,7 +336,6 @@ export class AppointmentsService {
         const { dentistId, treatmentId, date, excludeAppointmentId } = query;
         const { startUtc, endUtc, dayOfWeek } = dhakaDateStringToUtcRange(date);
 
-        // ১. ডেন্টিস্ট ও ওই দিনের ওয়ার্কিং আওয়ার আনা
         const dentist = await this.prisma.dentist.findUnique({
             where: { id: dentistId },
             include: {
@@ -209,7 +348,6 @@ export class AppointmentsService {
             throw new NotFoundException('Dentist not found');
         }
 
-        // ২. ট্রিটমেন্টের ডিউরেশন আনা
         const treatment = await this.prisma.treatment.findUnique({
             where: { id: treatmentId },
         });
@@ -230,7 +368,6 @@ export class AppointmentsService {
             };
         }
 
-        // ৩. ওই দিনে ডেন্টিস্টের সক্রিয় (active) অ্যাপয়েন্টমেন্টগুলো আনা
         const existingAppointments = await this.prisma.appointment.findMany({
             where: {
                 dentistId,
@@ -262,7 +399,6 @@ export class AppointmentsService {
             endLabel: string;
         }[] = [];
 
-        // ৪. প্রতি ১৫ মিনিট পরপর চেক করে ফ্রি স্লট বের করা
         for (
             let slotStartMin = workStartMin;
             slotStartMin + treatment.durationMinutes <= workEndMin;
@@ -270,7 +406,6 @@ export class AppointmentsService {
         ) {
             const slotEndMin = slotStartMin + treatment.durationMinutes;
 
-            // ব্রেকের সাথে ওভারল্যাপ করলে বাদ
             if (
                 breakStartMin !== null &&
                 breakEndMin !== null &&
@@ -282,12 +417,10 @@ export class AppointmentsService {
             const slotStartUtc = dhakaDateTimeToUtc(date, slotStartMin);
             const slotEndUtc = dhakaDateTimeToUtc(date, slotEndMin);
 
-            // অতীতের সময় হলে বাদ
             if (slotStartUtc.getTime() < nowMs) {
                 continue;
             }
 
-            // অন্য কোনো সক্রিয় অ্যাপয়েন্টমেন্টের সাথে ওভারল্যাপ করলে বাদ
             const hasConflict = existingAppointments.some((appt) =>
                 rangesOverlap(
                     slotStartUtc.getTime(),
@@ -321,5 +454,199 @@ export class AppointmentsService {
             },
             slots,
         };
+    }
+
+    async create(dto: CreateAppointmentDto) {
+        const startTime = new Date(dto.startTime);
+
+        const created = await this.prisma.$transaction(
+            async (tx) => {
+                // ১. PostgreSQL Row-Level Lock: একই সময়ে একই ডেন্টিস্টে ডাবল বুকিং ঠেকাতে
+                const lockedDentist = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "Dentist" WHERE "id" = ${dto.dentistId} FOR UPDATE
+        `;
+                if (lockedDentist.length === 0) {
+                    throw new NotFoundException('Dentist not found');
+                }
+
+                const patient = await tx.patient.findUnique({
+                    where: { id: dto.patientId },
+                    select: { id: true },
+                });
+                if (!patient) {
+                    throw new NotFoundException('Patient not found');
+                }
+
+                const treatment = await tx.treatment.findUnique({
+                    where: { id: dto.treatmentId },
+                    select: { id: true, durationMinutes: true },
+                });
+                if (!treatment) {
+                    throw new NotFoundException('Treatment not found');
+                }
+
+                const endTime = await this.validateSlotAndCheckConflict(tx, {
+                    dentistId: dto.dentistId,
+                    patientId: dto.patientId,
+                    startTime,
+                    durationMinutes: treatment.durationMinutes,
+                });
+
+                return tx.appointment.create({
+                    data: {
+                        patientId: dto.patientId,
+                        dentistId: dto.dentistId,
+                        treatmentId: dto.treatmentId,
+                        startTime,
+                        endTime,
+                        status: AppointmentStatus.BOOKED,
+                        notes: dto.notes ?? null,
+                    },
+                    include: this.appointmentInclude,
+                });
+            },
+            { timeout: 10000 },
+        );
+
+        return this.formatAppointment(created);
+    }
+
+    async update(id: string, dto: UpdateAppointmentDto) {
+        const updated = await this.prisma.$transaction(
+            async (tx) => {
+                const existing = await tx.appointment.findUnique({
+                    where: { id },
+                });
+                if (!existing) {
+                    throw new NotFoundException('Appointment not found');
+                }
+
+                if (
+                    existing.status === AppointmentStatus.COMPLETED ||
+                    existing.status === AppointmentStatus.CANCELLED ||
+                    existing.status === AppointmentStatus.NO_SHOW
+                ) {
+                    throw new BadRequestException(
+                        `Cannot reschedule or edit an appointment with status ${existing.status}`,
+                    );
+                }
+
+                const targetDentistId = dto.dentistId ?? existing.dentistId;
+                const targetTreatmentId = dto.treatmentId ?? existing.treatmentId;
+                const targetStartTime = dto.startTime
+                    ? new Date(dto.startTime)
+                    : existing.startTime;
+
+                const isScheduleChanged =
+                    dto.dentistId !== undefined ||
+                    dto.treatmentId !== undefined ||
+                    dto.startTime !== undefined;
+
+                let targetEndTime = existing.endTime;
+
+                if (isScheduleChanged) {
+                    // রিশিডিউল করার সময় টার্গেট ডেন্টিস্টের রো লক করা
+                    const lockedDentist = await tx.$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "Dentist" WHERE "id" = ${targetDentistId} FOR UPDATE
+          `;
+                    if (lockedDentist.length === 0) {
+                        throw new NotFoundException('Dentist not found');
+                    }
+
+                    const treatment = await tx.treatment.findUnique({
+                        where: { id: targetTreatmentId },
+                        select: { id: true, durationMinutes: true },
+                    });
+                    if (!treatment) {
+                        throw new NotFoundException('Treatment not found');
+                    }
+
+                    targetEndTime = await this.validateSlotAndCheckConflict(tx, {
+                        dentistId: targetDentistId,
+                        patientId: existing.patientId,
+                        startTime: targetStartTime,
+                        durationMinutes: treatment.durationMinutes,
+                        excludeAppointmentId: existing.id,
+                    });
+                }
+
+                return tx.appointment.update({
+                    where: { id },
+                    data: {
+                        dentistId: targetDentistId,
+                        treatmentId: targetTreatmentId,
+                        startTime: targetStartTime,
+                        endTime: targetEndTime,
+                        ...(dto.notes !== undefined && { notes: dto.notes }),
+                    },
+                    include: this.appointmentInclude,
+                });
+            },
+            { timeout: 10000 },
+        );
+
+        return this.formatAppointment(updated);
+    }
+
+    async updateStatus(
+        id: string,
+        dto: UpdateAppointmentStatusDto,
+        currentUser: AuthenticatedUser,
+    ) {
+        const existing = await this.prisma.appointment.findUnique({
+            where: { id },
+        });
+
+        if (!existing) {
+            throw new NotFoundException('Appointment not found');
+        }
+
+        // একজন ডেন্টিস্ট শুধু নিজের অ্যাপয়েন্টমেন্টের স্ট্যাটাসই আপডেট করতে পারবে
+        if (
+            currentUser.role === Role.DENTIST &&
+            existing.dentistId !== currentUser.dentistId
+        ) {
+            throw new ForbiddenException(
+                'You can only update status for your own appointments',
+            );
+        }
+
+        if (existing.status === dto.status) {
+            throw new BadRequestException(
+                `Appointment is already marked as ${dto.status}`,
+            );
+        }
+
+        const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status];
+        if (!allowedNext.includes(dto.status)) {
+            throw new BadRequestException(
+                `Invalid status transition from ${existing.status} to ${dto.status}`,
+            );
+        }
+
+        let cancellationReason: string | null = existing.cancellationReason;
+        let cancelledAt: Date | null = existing.cancelledAt;
+
+        if (dto.status === AppointmentStatus.CANCELLED) {
+            if (!dto.cancellationReason || dto.cancellationReason.trim().length < 3) {
+                throw new BadRequestException(
+                    'A cancellation reason (at least 3 characters) is required when cancelling an appointment',
+                );
+            }
+            cancellationReason = dto.cancellationReason.trim();
+            cancelledAt = new Date();
+        }
+
+        const updated = await this.prisma.appointment.update({
+            where: { id },
+            data: {
+                status: dto.status,
+                cancellationReason,
+                cancelledAt,
+            },
+            include: this.appointmentInclude,
+        });
+
+        return this.formatAppointment(updated);
     }
 }
