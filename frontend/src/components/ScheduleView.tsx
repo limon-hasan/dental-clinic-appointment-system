@@ -4,11 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   CalendarDays,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Coffee,
   Phone,
+  Plus,
   RefreshCw,
   Stethoscope,
 } from "lucide-react";
@@ -27,9 +29,22 @@ import {
   getWeekDateStrings,
   STATUS_META,
 } from "@/lib/clinic-date";
-import type { Appointment, AppointmentStatus, Dentist } from "@/types/clinic";
+import type {
+  Appointment,
+  AppointmentStatus,
+  Dentist,
+  PatientSummary,
+  Treatment,
+} from "@/types/clinic";
+import { AppointmentDetailDrawer } from "./AppointmentDetailDrawer";
+import { AppointmentFormModal } from "./AppointmentFormModal";
 
 type ViewMode = "day" | "week";
+
+type ModalState =
+  | { open: false }
+  | { open: true; mode: "create"; defaultDentistId?: string }
+  | { open: true; mode: "reschedule"; appointment: Appointment };
 
 const STATUS_OPTIONS: { value: "" | AppointmentStatus; label: string }[] = [
   { value: "", label: "All Statuses" },
@@ -56,34 +71,55 @@ export function ScheduleView() {
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
 
   const [dentists, setDentists] = useState<Dentist[]>([]);
+  const [treatments, setTreatments] = useState<Treatment[]>([]);
+  const [patients, setPatients] = useState<PatientSummary[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [resolvedKey, setResolvedKey] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+
+  const [selectedAppointment, setSelectedAppointment] =
+    useState<Appointment | null>(null);
+  const [modalState, setModalState] = useState<ModalState>({ open: false });
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const weekDates = useMemo(
     () => getWeekDateStrings(selectedDate),
     [selectedDate],
   );
 
-  // ডিরাইভড লোডিং স্টেট — এতে useEffect-এর ভেতর সিঙ্ক্রোনাস setLoading(true) কল করতে হয় না
   const requestKey = `${viewMode}|${selectedDate}|${isReceptionist ? selectedDentistId : ""}|${selectedStatus}|${refreshNonce}`;
   const loading = resolvedKey !== requestKey;
 
-  // ১. ডেন্টিস্টদের তালিকা ও তাদের ওয়ার্কিং আওয়ার একবার লোড করা
+  // সাকসেস নোটিফিকেশন ৪ সেকেন্ড পর অটো সরানো
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => setToastMessage(null), 4000);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
+
+  // ১. ডেন্টিস্ট, ট্রিটমেন্ট ও রোগীর তালিকা লোড করা
   useEffect(() => {
     let active = true;
-    api.dentists
-      .list()
-      .then((list) => {
-        if (active) setDentists(list);
+
+    Promise.all([
+      api.dentists.list(),
+      api.treatments.list(),
+      isReceptionist ? api.patients.list() : Promise.resolve([]),
+    ])
+      .then(([dentistList, treatmentList, patientList]) => {
+        if (!active) return;
+        setDentists(dentistList);
+        setTreatments(treatmentList);
+        setPatients(patientList);
       })
       .catch(() => {
         // মূল শিডিউল লোডে এরর হ্যান্ডেল হবে
       });
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [isReceptionist]);
 
   // ২. তারিখ, ভিউ বা ফিল্টার বদলালে অ্যাপয়েন্টমেন্ট লোড করা
   useEffect(() => {
@@ -146,7 +182,29 @@ export function ScheduleView() {
     setRefreshNonce((n) => n + 1);
   }
 
-  // ডে ভিউতে কোন ডেন্টিস্ট কলামগুলো দেখাবে
+  function handleAppointmentSaved(saved: Appointment, isReschedule: boolean) {
+    setModalState({ open: false });
+    setSelectedAppointment(null);
+    const savedDate = getDhakaDateKeyFromIso(saved.startTime);
+    if (viewMode === "day" && savedDate !== selectedDate) {
+      setSelectedDate(savedDate);
+    }
+    setRefreshNonce((n) => n + 1);
+    setToastMessage(
+      isReschedule
+        ? `Appointment for ${saved.patient.name} updated.`
+        : `Appointment booked for ${saved.patient.name} at ${formatDhakaTime(saved.startTime)}.`,
+    );
+  }
+
+  function handleStatusUpdated(updated: Appointment) {
+    setSelectedAppointment(updated);
+    setRefreshNonce((n) => n + 1);
+    setToastMessage(
+      `${updated.patient.name} marked as ${STATUS_META[updated.status].label}.`,
+    );
+  }
+
   const visibleDentists = useMemo(() => {
     if (!isReceptionist && currentDentistId) {
       return dentists.filter((d) => d.id === currentDentistId);
@@ -157,7 +215,6 @@ export function ScheduleView() {
     return dentists;
   }, [dentists, isReceptionist, currentDentistId, selectedDentistId]);
 
-  // সামারি কাউন্টার (বর্তমান ভিউর ওপর ভিত্তি করে)
   const summary = useMemo(() => {
     return {
       total: appointments.length,
@@ -187,20 +244,54 @@ export function ScheduleView() {
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
             {isReceptionist
-              ? "View and manage appointments across all dentists in Dhaka time (UTC+6)."
-              : "Showing only appointments assigned to your schedule (UTC+6)."}
+              ? "View, book, reschedule, and manage appointments across all dentists (UTC+6)."
+              : "Click any appointment card to update status (UTC+6)."}
           </p>
         </div>
 
-        <button
-          onClick={handleRefresh}
-          disabled={loading}
-          className="inline-flex items-center gap-2 self-start sm:self-auto rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-sm font-medium text-slate-700 transition cursor-pointer disabled:opacity-60"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2.5 self-start sm:self-auto">
+          <button
+            onClick={handleRefresh}
+            disabled={loading}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-sm font-medium text-slate-700 transition cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+
+          {isReceptionist && (
+            <button
+              onClick={() =>
+                setModalState({
+                  open: true,
+                  mode: "create",
+                  defaultDentistId: selectedDentistId || undefined,
+                })
+              }
+              className="inline-flex items-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-xs transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              New Appointment
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* সাকসেস টোস্ট ব্যানার */}
+      {toastMessage && (
+        <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-center justify-between gap-3 text-sm text-emerald-800">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="font-medium">{toastMessage}</span>
+          </div>
+          <button
+            onClick={() => setToastMessage(null)}
+            className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* কুইক স্ট্যাটস কার্ড */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -218,7 +309,6 @@ export function ScheduleView() {
       {/* কন্ট্রোল ও ফিল্টার বার */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs space-y-3">
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-          {/* বাম পাশ: Day/Week টগল এবং তারিখ নেভিগেশন */}
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="inline-flex rounded-xl bg-slate-100 p-1">
               <button
@@ -282,7 +372,6 @@ export function ScheduleView() {
             </span>
           </div>
 
-          {/* ডান পাশ: ডেন্টিস্ট ও স্ট্যাটাস ফিল্টার */}
           <div className="flex flex-wrap items-center gap-2.5">
             {isReceptionist && (
               <select
@@ -342,6 +431,15 @@ export function ScheduleView() {
           dentists={visibleDentists}
           appointments={appointments}
           dayOfWeek={selectedDayOfWeek}
+          isReceptionist={isReceptionist}
+          onSelectAppointment={(appt) => setSelectedAppointment(appt)}
+          onQuickBook={(dentistId) =>
+            setModalState({
+              open: true,
+              mode: "create",
+              defaultDentistId: dentistId,
+            })
+          }
         />
       ) : (
         <WeekScheduleBoard
@@ -352,6 +450,54 @@ export function ScheduleView() {
             setSelectedDate(dateStr);
             setViewMode("day");
           }}
+          onSelectAppointment={(appt) => setSelectedAppointment(appt)}
+        />
+      )}
+
+      {/* অ্যাপয়েন্টমেন্ট ডিটেইল ও স্ট্যাটাস অ্যাকশন ড্রয়ার */}
+      {selectedAppointment && (
+        <AppointmentDetailDrawer
+          key={selectedAppointment.id + selectedAppointment.status}
+          appointment={selectedAppointment}
+          isReceptionist={isReceptionist}
+          onClose={() => setSelectedAppointment(null)}
+          onUpdated={handleStatusUpdated}
+          onReschedule={(appt) => {
+            setSelectedAppointment(null);
+            setModalState({
+              open: true,
+              mode: "reschedule",
+              appointment: appt,
+            });
+          }}
+        />
+      )}
+
+      {/* নতুন বুকিং / রিশিডিউল মডাল */}
+      {modalState.open && (
+        <AppointmentFormModal
+          key={
+            modalState.mode === "reschedule"
+              ? `reschedule-${modalState.appointment.id}`
+              : `create-${modalState.defaultDentistId ?? "any"}-${selectedDate}`
+          }
+          mode={modalState.mode}
+          initialAppointment={
+            modalState.mode === "reschedule" ? modalState.appointment : null
+          }
+          defaultDate={selectedDate}
+          defaultDentistId={
+            modalState.mode === "create"
+              ? modalState.defaultDentistId
+              : undefined
+          }
+          dentists={dentists}
+          treatments={treatments}
+          patients={patients}
+          onClose={() => setModalState({ open: false })}
+          onSaved={(saved) =>
+            handleAppointmentSaved(saved, modalState.mode === "reschedule")
+          }
         />
       )}
     </div>
@@ -389,10 +535,16 @@ function DayScheduleBoard({
   dentists,
   appointments,
   dayOfWeek,
+  isReceptionist,
+  onSelectAppointment,
+  onQuickBook,
 }: {
   dentists: Dentist[];
   appointments: Appointment[];
   dayOfWeek: number;
+  isReceptionist: boolean;
+  onSelectAppointment: (appt: Appointment) => void;
+  onQuickBook: (dentistId: string) => void;
 }) {
   if (dentists.length === 0) {
     return (
@@ -424,7 +576,6 @@ function DayScheduleBoard({
             key={dentist.id}
             className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden flex flex-col"
           >
-            {/* ডেন্টিস্ট কলাম হেডার */}
             <div className="p-4 border-b border-slate-100 bg-slate-50/70">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -441,13 +592,24 @@ function DayScheduleBoard({
                     </p>
                   </div>
                 </div>
-                <span className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full shrink-0">
-                  {dentistAppts.length} appt
-                  {dentistAppts.length === 1 ? "" : "s"}
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-full">
+                    {dentistAppts.length} appt
+                    {dentistAppts.length === 1 ? "" : "s"}
+                  </span>
+                  {isReceptionist && daySchedule?.isWorking && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickBook(dentist.id)}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2 py-0.5 rounded-full transition cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Book
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {/* ওয়ার্কিং আওয়ার ও ব্রেক ইনফো */}
               <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
                 {daySchedule && daySchedule.isWorking ? (
                   <>
@@ -473,7 +635,6 @@ function DayScheduleBoard({
               </div>
             </div>
 
-            {/* ডেন্টিস্টের দিনের অ্যাপয়েন্টমেন্ট তালিকা */}
             <div className="p-3.5 space-y-3 flex-1">
               {dentistAppts.length === 0 ? (
                 <div className="py-10 text-center">
@@ -486,7 +647,11 @@ function DayScheduleBoard({
                 </div>
               ) : (
                 dentistAppts.map((appt) => (
-                  <AppointmentCard key={appt.id} appointment={appt} />
+                  <AppointmentCard
+                    key={appt.id}
+                    appointment={appt}
+                    onSelect={() => onSelectAppointment(appt)}
+                  />
                 ))
               )}
             </div>
@@ -497,14 +662,22 @@ function DayScheduleBoard({
   );
 }
 
-function AppointmentCard({ appointment }: { appointment: Appointment }) {
+function AppointmentCard({
+  appointment,
+  onSelect,
+}: {
+  appointment: Appointment;
+  onSelect: () => void;
+}) {
   const statusInfo = STATUS_META[appointment.status];
   const isMuted =
     appointment.status === "CANCELLED" || appointment.status === "NO_SHOW";
 
   return (
-    <div
-      className={`rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs transition hover:border-slate-300 ${
+    <button
+      type="button"
+      onClick={onSelect}
+      className={`w-full text-left rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs transition hover:border-teal-400 hover:shadow-xs cursor-pointer ${
         isMuted ? "opacity-70 bg-slate-50/70" : ""
       }`}
       style={{
@@ -559,7 +732,7 @@ function AppointmentCard({ appointment }: { appointment: Appointment }) {
           Cancelled: {appointment.cancellationReason}
         </p>
       )}
-    </div>
+    </button>
   );
 }
 
@@ -568,11 +741,13 @@ function WeekScheduleBoard({
   todayDate,
   appointments,
   onSelectDay,
+  onSelectAppointment,
 }: {
   weekDates: string[];
   todayDate: string;
   appointments: Appointment[];
   onSelectDay: (dateStr: string) => void;
+  onSelectAppointment: (appt: Appointment) => void;
 }) {
   const appointmentsByDate = useMemo(() => {
     const map: Record<string, Appointment[]> = {};
@@ -604,7 +779,6 @@ function WeekScheduleBoard({
                   : "border-slate-200/90"
               }`}
             >
-              {/* দিনের হেডার (ক্লিক করলে ওই দিনের Day View খুলবে) */}
               <button
                 onClick={() => onSelectDay(dateStr)}
                 className={`p-3 border-b text-left transition cursor-pointer ${
@@ -634,7 +808,6 @@ function WeekScheduleBoard({
                 </p>
               </button>
 
-              {/* ওই দিনের অ্যাপয়েন্টমেন্ট লিস্ট */}
               <div className="p-2 space-y-2 flex-1">
                 {dayAppts.length === 0 ? (
                   <p className="text-[11px] text-slate-400 text-center py-8">
@@ -646,8 +819,9 @@ function WeekScheduleBoard({
                     return (
                       <button
                         key={appt.id}
-                        onClick={() => onSelectDay(dateStr)}
-                        className="w-full text-left rounded-xl border border-slate-200 bg-white hover:border-slate-300 p-2 space-y-1 transition cursor-pointer"
+                        type="button"
+                        onClick={() => onSelectAppointment(appt)}
+                        className="w-full text-left rounded-xl border border-slate-200 bg-white hover:border-teal-400 p-2 space-y-1 transition cursor-pointer"
                         style={{
                           borderLeftWidth: "3px",
                           borderLeftColor: appt.dentist.colorCode,
