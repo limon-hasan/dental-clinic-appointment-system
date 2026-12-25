@@ -16,6 +16,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { useToast } from "@/context/ToastContext";
 import { api, ApiError } from "@/lib/api";
 import {
   formatDhakaTime,
@@ -46,6 +47,7 @@ export function AppointmentDetailDrawer({
   onReschedule,
   onUpdated,
 }: AppointmentDetailDrawerProps) {
+  const toast = useToast();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showCancelBox, setShowCancelBox] = useState(false);
@@ -88,13 +90,20 @@ export function AppointmentDetailDrawer({
           ? { cancellationReason: reason?.trim() }
           : {}),
       });
+      const label = STATUS_META[nextStatus].label;
+      toast.success(
+        nextStatus === "CANCELLED"
+          ? "Appointment cancelled and time slot freed."
+          : `Appointment marked as ${label}.`,
+      );
       onUpdated(updated);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Failed to update appointment status.");
-      }
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "Failed to update appointment status.";
+      setError(message);
+      toast.error(message);
     } finally {
       setSubmitting(false);
     }

@@ -69,7 +69,14 @@ async function apiFetch<T>(
     }
 
     const text = await response.text();
-    const data = text ? JSON.parse(text) : null;
+    let data: { message?: string | string[] } | null = null;
+    if (text) {
+        try {
+            data = JSON.parse(text);
+        } catch {
+            data = null;
+        }
+    }
 
     if (!response.ok) {
         const rawMessage = data?.message;
@@ -77,11 +84,12 @@ async function apiFetch<T>(
             ? rawMessage.join(', ')
             : typeof rawMessage === 'string'
                 ? rawMessage
-                : 'Request failed';
+                : `Request failed (HTTP ${response.status})`;
         throw new ApiError(message, response.status);
     }
 
     return data as T;
+
 }
 
 function buildQuery(params: Record<string, string | undefined>): string {

@@ -9,6 +9,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { useToast } from "@/context/ToastContext";
 import { api, ApiError } from "@/lib/api";
 import {
   formatClock24To12,
@@ -48,6 +49,7 @@ export function AppointmentFormModal({
   onClose,
   onSaved,
 }: AppointmentFormModalProps) {
+  const toast = useToast();
   const isReschedule = mode === "reschedule" && Boolean(initialAppointment);
   const todayDate = useMemo(() => getTodayDhakaDateString(), []);
 
@@ -78,6 +80,7 @@ export function AppointmentFormModal({
   );
   const [slotsError, setSlotsError] = useState<string | null>(null);
   const [resolvedSlotKey, setResolvedSlotKey] = useState<string>("");
+  const [slotRefreshNonce, setSlotRefreshNonce] = useState(0);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -86,7 +89,7 @@ export function AppointmentFormModal({
     isReschedule && initialAppointment ? initialAppointment.id : "";
   const slotRequestKey =
     dentistId && treatmentId && date
-      ? `${dentistId}|${treatmentId}|${date}|${excludeId}`
+      ? `${dentistId}|${treatmentId}|${date}|${excludeId}|${slotRefreshNonce}`
       : "";
   const slotsLoading =
     Boolean(slotRequestKey) && resolvedSlotKey !== slotRequestKey;
@@ -196,12 +199,25 @@ export function AppointmentFormModal({
         });
       }
 
+      toast.success(
+        isReschedule
+          ? "Appointment rescheduled successfully."
+          : "Appointment booked successfully.",
+      );
       onSaved(saved);
     } catch (err) {
       if (err instanceof ApiError) {
         setSubmitError(err.message);
+        toast.error(err.message);
+        // 409 Conflict হলে (যেমন concurrent double booking) স্লট লিস্ট রিফ্রেশ করা
+        if (err.status === 409) {
+          setSelectedStartTime("");
+          setSlotRefreshNonce((n) => n + 1);
+        }
       } else {
-        setSubmitError("Could not save appointment. Please try again.");
+        const fallback = "Could not save appointment. Please try again.";
+        setSubmitError(fallback);
+        toast.error(fallback);
       }
     } finally {
       setSubmitting(false);
