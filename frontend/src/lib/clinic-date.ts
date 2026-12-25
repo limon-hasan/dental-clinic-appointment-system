@@ -98,31 +98,47 @@ export function formatShortMonthDay(dateStr: string): string {
 
 export const STATUS_META: Record<
     AppointmentStatus,
-    { label: string; badgeClass: string; dotClass: string }
+    {
+        label: string;
+        badgeClass: string;
+        dotClass: string;
+        borderColor: string;
+        cardBgClass: string;
+    }
 > = {
     BOOKED: {
         label: 'Booked',
         badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
         dotClass: 'bg-sky-500',
+        borderColor: '#0284c7',
+        cardBgClass: 'bg-sky-50/25',
     },
     CHECKED_IN: {
         label: 'Checked In',
         badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
         dotClass: 'bg-amber-500',
+        borderColor: '#d97706',
+        cardBgClass: 'bg-amber-50/40',
     },
     COMPLETED: {
         label: 'Completed',
         badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
         dotClass: 'bg-emerald-500',
+        borderColor: '#059669',
+        cardBgClass: 'bg-emerald-50/35',
     },
     CANCELLED: {
         label: 'Cancelled',
         badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
         dotClass: 'bg-rose-500',
+        borderColor: '#e11d48',
+        cardBgClass: 'bg-rose-50/30',
     },
     NO_SHOW: {
         label: 'No-Show',
         badgeClass: 'bg-slate-100 text-slate-600 border-slate-300',
         dotClass: 'bg-slate-400',
+        borderColor: '#64748b',
+        cardBgClass: 'bg-slate-50/80',
     },
 };

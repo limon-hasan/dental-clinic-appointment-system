@@ -56,13 +56,9 @@ export function AppointmentDetailDrawer({
 
   const canCheckIn = appointment.status === "BOOKED";
   const canComplete = appointment.status === "CHECKED_IN";
-  const canMarkNoShow =
-    appointment.status === "BOOKED" || appointment.status === "CHECKED_IN";
-  const canCancel =
-    appointment.status === "BOOKED" || appointment.status === "CHECKED_IN";
-  const canReschedule =
-    isReceptionist &&
-    (appointment.status === "BOOKED" || appointment.status === "CHECKED_IN");
+  const canMarkNoShow = appointment.status === "BOOKED";
+  const canCancel = appointment.status === "BOOKED";
+  const canReschedule = isReceptionist && appointment.status === "BOOKED";
   const isFinalized =
     appointment.status === "COMPLETED" ||
     appointment.status === "CANCELLED" ||
@@ -294,34 +290,36 @@ export function AppointmentDetailDrawer({
                   </button>
                 )}
 
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
-                  {canMarkNoShow && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => handleStatusChange("NO_SHOW")}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-medium py-2 text-xs transition cursor-pointer disabled:opacity-60"
-                    >
-                      <UserX className="w-3.5 h-3.5" />
-                      Mark No-Show
-                    </button>
-                  )}
+                {(canMarkNoShow || canCancel) && (
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    {canMarkNoShow && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => handleStatusChange("NO_SHOW")}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-medium py-2 text-xs transition cursor-pointer disabled:opacity-60"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                        Mark No-Show
+                      </button>
+                    )}
 
-                  {canCancel && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => {
-                        setShowCancelBox((prev) => !prev);
-                        setError(null);
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 font-medium py-2 text-xs transition cursor-pointer disabled:opacity-60"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      Cancel Appt
-                    </button>
-                  )}
-                </div>
+                    {canCancel && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => {
+                          setShowCancelBox((prev) => !prev);
+                          setError(null);
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 font-medium py-2 text-xs transition cursor-pointer disabled:opacity-60"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Cancel Appt
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* কারণসহ ক্যানসেল বক্স */}
                 {showCancelBox && canCancel && (

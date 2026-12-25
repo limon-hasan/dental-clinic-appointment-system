@@ -677,12 +677,12 @@ function AppointmentCard({
     <button
       type="button"
       onClick={onSelect}
-      className={`w-full text-left rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs transition hover:border-teal-400 hover:shadow-xs cursor-pointer ${
-        isMuted ? "opacity-70 bg-slate-50/70" : ""
-      }`}
+      className={`w-full text-left rounded-xl border border-slate-200/90 p-3.5 shadow-2xs transition hover:border-teal-400 hover:shadow-xs cursor-pointer ${
+        statusInfo.cardBgClass
+      } ${isMuted ? "opacity-75" : ""}`}
       style={{
         borderLeftWidth: "4px",
-        borderLeftColor: appointment.dentist.colorCode,
+        borderLeftColor: statusInfo.borderColor,
       }}
     >
       <div className="flex items-start justify-between gap-2">

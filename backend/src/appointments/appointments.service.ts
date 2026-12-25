@@ -33,7 +33,8 @@ export const ACTIVE_APPOINTMENT_STATUSES: AppointmentStatus[] = [
     AppointmentStatus.COMPLETED,
 ];
 
-// কোন স্ট্যাটাস থেকে কোন স্ট্যাটাসে যাওয়া বৈধ তার ম্যাপ
+// স্ট্রিক্ট স্ট্যাটাস ট্রানজিশন:
+// BOOKED -> CHECKED_IN -> COMPLETED, এবং শুধু BOOKED থেকে CANCELLED বা NO_SHOW
 const ALLOWED_STATUS_TRANSITIONS: Record<
     AppointmentStatus,
     AppointmentStatus[]
@@ -43,11 +44,7 @@ const ALLOWED_STATUS_TRANSITIONS: Record<
         AppointmentStatus.CANCELLED,
         AppointmentStatus.NO_SHOW,
     ],
-    [AppointmentStatus.CHECKED_IN]: [
-        AppointmentStatus.COMPLETED,
-        AppointmentStatus.CANCELLED,
-        AppointmentStatus.NO_SHOW,
-    ],
+    [AppointmentStatus.CHECKED_IN]: [AppointmentStatus.COMPLETED],
     [AppointmentStatus.COMPLETED]: [],
     [AppointmentStatus.CANCELLED]: [],
     [AppointmentStatus.NO_SHOW]: [],
@@ -179,7 +176,9 @@ export class AppointmentsService {
             );
         }
 
-        const endTime = new Date(startTime.getTime() + durationMinutes * 60 * 1000);
+        const endTime = new Date(
+            startTime.getTime() + durationMinutes * 60 * 1000,
+        );
 
         const startParts = getDhakaDateParts(startTime);
         const endParts = getDhakaDateParts(endTime);
@@ -231,7 +230,9 @@ export class AppointmentsService {
             where: {
                 dentistId,
                 status: { in: ACTIVE_APPOINTMENT_STATUSES },
-                ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+                ...(excludeAppointmentId
+                    ? { id: { not: excludeAppointmentId } }
+                    : {}),
                 startTime: { lt: endTime },
                 endTime: { gt: startTime },
             },
@@ -249,7 +250,9 @@ export class AppointmentsService {
             where: {
                 patientId,
                 status: { in: ACTIVE_APPOINTMENT_STATUSES },
-                ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+                ...(excludeAppointmentId
+                    ? { id: { not: excludeAppointmentId } }
+                    : {}),
                 startTime: { lt: endTime },
                 endTime: { gt: startTime },
             },
@@ -273,7 +276,14 @@ export class AppointmentsService {
 
         if (currentUser.role === Role.DENTIST) {
             if (!currentUser.dentistId) {
-                throw new ForbiddenException('Dentist profile not linked to account');
+                throw new ForbiddenException(
+                    'Dentist profile not linked to account',
+                );
+            }
+            if (query.dentistId && query.dentistId !== currentUser.dentistId) {
+                throw new ForbiddenException(
+                    'You are not allowed to view another dentist’s schedule',
+                );
             }
             where.dentistId = currentUser.dentistId;
         } else if (query.dentistId) {
@@ -326,7 +336,9 @@ export class AppointmentsService {
             currentUser.role === Role.DENTIST &&
             appointment.dentistId !== currentUser.dentistId
         ) {
-            throw new ForbiddenException('You can only view your own appointments');
+            throw new ForbiddenException(
+                'You can only view your own appointments',
+            );
         }
 
         return this.formatAppointment(appointment);
@@ -372,7 +384,9 @@ export class AppointmentsService {
             where: {
                 dentistId,
                 status: { in: ACTIVE_APPOINTMENT_STATUSES },
-                ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+                ...(excludeAppointmentId
+                    ? { id: { not: excludeAppointmentId } }
+                    : {}),
                 startTime: { lt: endUtc },
                 endTime: { gt: startUtc },
             },
@@ -409,7 +423,12 @@ export class AppointmentsService {
             if (
                 breakStartMin !== null &&
                 breakEndMin !== null &&
-                rangesOverlap(slotStartMin, slotEndMin, breakStartMin, breakEndMin)
+                rangesOverlap(
+                    slotStartMin,
+                    slotEndMin,
+                    breakStartMin,
+                    breakEndMin,
+                )
             ) {
                 continue;
             }
@@ -521,18 +540,15 @@ export class AppointmentsService {
                     throw new NotFoundException('Appointment not found');
                 }
 
-                if (
-                    existing.status === AppointmentStatus.COMPLETED ||
-                    existing.status === AppointmentStatus.CANCELLED ||
-                    existing.status === AppointmentStatus.NO_SHOW
-                ) {
+                if (existing.status !== AppointmentStatus.BOOKED) {
                     throw new BadRequestException(
                         `Cannot reschedule or edit an appointment with status ${existing.status}`,
                     );
                 }
 
                 const targetDentistId = dto.dentistId ?? existing.dentistId;
-                const targetTreatmentId = dto.treatmentId ?? existing.treatmentId;
+                const targetTreatmentId =
+                    dto.treatmentId ?? existing.treatmentId;
                 const targetStartTime = dto.startTime
                     ? new Date(dto.startTime)
                     : existing.startTime;
@@ -561,13 +577,16 @@ export class AppointmentsService {
                         throw new NotFoundException('Treatment not found');
                     }
 
-                    targetEndTime = await this.validateSlotAndCheckConflict(tx, {
-                        dentistId: targetDentistId,
-                        patientId: existing.patientId,
-                        startTime: targetStartTime,
-                        durationMinutes: treatment.durationMinutes,
-                        excludeAppointmentId: existing.id,
-                    });
+                    targetEndTime = await this.validateSlotAndCheckConflict(
+                        tx,
+                        {
+                            dentistId: targetDentistId,
+                            patientId: existing.patientId,
+                            startTime: targetStartTime,
+                            durationMinutes: treatment.durationMinutes,
+                            excludeAppointmentId: existing.id,
+                        },
+                    );
                 }
 
                 return tx.appointment.update({
@@ -628,7 +647,10 @@ export class AppointmentsService {
         let cancelledAt: Date | null = existing.cancelledAt;
 
         if (dto.status === AppointmentStatus.CANCELLED) {
-            if (!dto.cancellationReason || dto.cancellationReason.trim().length < 3) {
+            if (
+                !dto.cancellationReason ||
+                dto.cancellationReason.trim().length < 3
+            ) {
                 throw new BadRequestException(
                     'A cancellation reason (at least 3 characters) is required when cancelling an appointment',
                 );
