@@ -205,17 +205,24 @@ function createFakePrisma() {
     function buildClient(heldLocks?: string[]) {
         return {
             $queryRaw: async (
-                _strings: TemplateStringsArray,
-                dentistId: string,
+                strings: TemplateStringsArray,
+                entityId: string,
             ) => {
+                const sql = strings.join(' ');
                 if (heldLocks) {
-                    await acquireRowLock(dentistId);
-                    heldLocks.push(dentistId);
+                    await acquireRowLock(entityId);
+                    heldLocks.push(entityId);
                 }
-                return dentists.some((d) => d.id === dentistId)
-                    ? [{ id: dentistId }]
+                if (sql.includes('"Appointment"')) {
+                    return appointments.some((a) => a.id === entityId)
+                        ? [{ id: entityId }]
+                        : [];
+                }
+                return dentists.some((d) => d.id === entityId)
+                    ? [{ id: entityId }]
                     : [];
             },
+
             dentist: {
                 findUnique: async ({ where, include }: any) => {
                     const dentist = dentists.find((d) => d.id === where.id);
@@ -261,8 +268,15 @@ function createFakePrisma() {
                     // ইচ্ছাকৃত ক্ষুদ্র অ্যাসিঙ্ক বিলম্ব, যাতে কনকারেন্সি লক ছাড়া রেস কন্ডিশন ধরা পড়ে
                     await new Promise((r) => setTimeout(r, 10));
                     const found = filterAppointments(where)[0];
-                    return found ? { id: found.id } : null;
+                    return found
+                        ? {
+                            id: found.id,
+                            startTime: found.startTime,
+                            endTime: found.endTime,
+                        }
+                        : null;
                 },
+
                 findMany: async ({ where }: any) => {
                     return filterAppointments(where)
                         .sort(

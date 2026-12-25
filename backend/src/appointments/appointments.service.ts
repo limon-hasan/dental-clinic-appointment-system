@@ -236,12 +236,23 @@ export class AppointmentsService {
                 startTime: { lt: endTime },
                 endTime: { gt: startTime },
             },
-            select: { id: true },
+            select: {
+                id: true,
+                startTime: true,
+                endTime: true,
+            },
         });
 
         if (dentistConflict) {
+            const conflictStart = formatMinutesToTime(
+                getDhakaDateParts(dentistConflict.startTime).minutesFromMidnight,
+            );
+            const conflictEnd = formatMinutesToTime(
+                getDhakaDateParts(dentistConflict.endTime).minutesFromMidnight,
+            );
+
             throw new ConflictException(
-                'This time slot overlaps with an existing appointment for this dentist',
+                `This dentist already has an appointment from ${conflictStart} to ${conflictEnd}. Please choose another time slot.`,
             );
         }
 
@@ -482,8 +493,8 @@ export class AppointmentsService {
             async (tx) => {
                 // ১. PostgreSQL Row-Level Lock: একই সময়ে একই ডেন্টিস্টে ডাবল বুকিং ঠেকাতে
                 const lockedDentist = await tx.$queryRaw<{ id: string }[]>`
-          SELECT "id" FROM "Dentist" WHERE "id" = ${dto.dentistId} FOR UPDATE
-        `;
+                    SELECT "id" FROM "Dentist" WHERE "id" = ${dto.dentistId} FOR UPDATE
+                `;
                 if (lockedDentist.length === 0) {
                     throw new NotFoundException('Dentist not found');
                 }
@@ -563,8 +574,8 @@ export class AppointmentsService {
                 if (isScheduleChanged) {
                     // রিশিডিউল করার সময় টার্গেট ডেন্টিস্টের রো লক করা
                     const lockedDentist = await tx.$queryRaw<{ id: string }[]>`
-            SELECT "id" FROM "Dentist" WHERE "id" = ${targetDentistId} FOR UPDATE
-          `;
+                        SELECT "id" FROM "Dentist" WHERE "id" = ${targetDentistId} FOR UPDATE
+                    `;
                     if (lockedDentist.length === 0) {
                         throw new NotFoundException('Dentist not found');
                     }
@@ -612,62 +623,77 @@ export class AppointmentsService {
         dto: UpdateAppointmentStatusDto,
         currentUser: AuthenticatedUser,
     ) {
-        const existing = await this.prisma.appointment.findUnique({
-            where: { id },
-        });
+        const updated = await this.prisma.$transaction(
+            async (tx) => {
+                // একই অ্যাপয়েন্টমেন্টে একসাথে ২টি স্ট্যাটাস আপডেট/ক্যান্সেল ঠেকাতে রো লক
+                const locked = await tx.$queryRaw<{ id: string }[]>`
+                    SELECT "id" FROM "Appointment" WHERE "id" = ${id} FOR UPDATE
+                `;
 
-        if (!existing) {
-            throw new NotFoundException('Appointment not found');
-        }
+                if (locked.length === 0) {
+                    throw new NotFoundException('Appointment not found');
+                }
 
-        // একজন ডেন্টিস্ট শুধু নিজের অ্যাপয়েন্টমেন্টের স্ট্যাটাসই আপডেট করতে পারবে
-        if (
-            currentUser.role === Role.DENTIST &&
-            existing.dentistId !== currentUser.dentistId
-        ) {
-            throw new ForbiddenException(
-                'You can only update status for your own appointments',
-            );
-        }
+                const existing = await tx.appointment.findUnique({
+                    where: { id },
+                });
 
-        if (existing.status === dto.status) {
-            throw new BadRequestException(
-                `Appointment is already marked as ${dto.status}`,
-            );
-        }
+                if (!existing) {
+                    throw new NotFoundException('Appointment not found');
+                }
 
-        const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status];
-        if (!allowedNext.includes(dto.status)) {
-            throw new BadRequestException(
-                `Invalid status transition from ${existing.status} to ${dto.status}`,
-            );
-        }
+                // একজন ডেন্টিস্ট শুধু নিজের অ্যাপয়েন্টমেন্টের স্ট্যাটাসই আপডেট করতে পারবে
+                if (
+                    currentUser.role === Role.DENTIST &&
+                    existing.dentistId !== currentUser.dentistId
+                ) {
+                    throw new ForbiddenException(
+                        'You can only update status for your own appointments',
+                    );
+                }
 
-        let cancellationReason: string | null = existing.cancellationReason;
-        let cancelledAt: Date | null = existing.cancelledAt;
+                if (existing.status === dto.status) {
+                    throw new BadRequestException(
+                        `Appointment is already marked as ${dto.status}`,
+                    );
+                }
 
-        if (dto.status === AppointmentStatus.CANCELLED) {
-            if (
-                !dto.cancellationReason ||
-                dto.cancellationReason.trim().length < 3
-            ) {
-                throw new BadRequestException(
-                    'A cancellation reason (at least 3 characters) is required when cancelling an appointment',
-                );
-            }
-            cancellationReason = dto.cancellationReason.trim();
-            cancelledAt = new Date();
-        }
+                const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status];
+                if (!allowedNext.includes(dto.status)) {
+                    throw new BadRequestException(
+                        `Invalid status transition from ${existing.status} to ${dto.status}`,
+                    );
+                }
 
-        const updated = await this.prisma.appointment.update({
-            where: { id },
-            data: {
-                status: dto.status,
-                cancellationReason,
-                cancelledAt,
+                let cancellationReason: string | null =
+                    existing.cancellationReason;
+                let cancelledAt: Date | null = existing.cancelledAt;
+
+                if (dto.status === AppointmentStatus.CANCELLED) {
+                    if (
+                        !dto.cancellationReason ||
+                        dto.cancellationReason.trim().length < 3
+                    ) {
+                        throw new BadRequestException(
+                            'A cancellation reason (at least 3 characters) is required when cancelling an appointment',
+                        );
+                    }
+                    cancellationReason = dto.cancellationReason.trim();
+                    cancelledAt = new Date();
+                }
+
+                return tx.appointment.update({
+                    where: { id },
+                    data: {
+                        status: dto.status,
+                        cancellationReason,
+                        cancelledAt,
+                    },
+                    include: this.appointmentInclude,
+                });
             },
-            include: this.appointmentInclude,
-        });
+            { timeout: 10000 },
+        );
 
         return this.formatAppointment(updated);
     }
