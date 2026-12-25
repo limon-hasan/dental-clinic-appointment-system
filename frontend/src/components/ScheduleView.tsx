@@ -816,27 +816,56 @@ function WeekScheduleBoard({
                 ) : (
                   dayAppts.map((appt) => {
                     const statusInfo = STATUS_META[appt.status];
+                    const isMuted =
+                      appt.status === "CANCELLED" || appt.status === "NO_SHOW";
+
                     return (
                       <button
                         key={appt.id}
                         type="button"
                         onClick={() => onSelectAppointment(appt)}
-                        className="w-full text-left rounded-xl border border-slate-200 bg-white hover:border-teal-400 p-2 space-y-1 transition cursor-pointer"
+                        className={`w-full text-left rounded-xl border p-2 space-y-1 transition cursor-pointer ${
+                          isMuted
+                            ? "border-slate-200/80 bg-slate-50/80 opacity-65 hover:opacity-95 hover:border-slate-300"
+                            : "border-slate-200 bg-white hover:border-teal-400"
+                        }`}
                         style={{
                           borderLeftWidth: "3px",
-                          borderLeftColor: appt.dentist.colorCode,
+                          borderLeftColor: isMuted
+                            ? "#94a3b8"
+                            : appt.dentist.colorCode,
                         }}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-[11px] font-bold text-slate-800">
+                          <span
+                            className={`text-[11px] font-bold ${
+                              isMuted
+                                ? "line-through text-slate-500"
+                                : "text-slate-800"
+                            }`}
+                          >
                             {formatDhakaTime(appt.startTime)}
                           </span>
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${statusInfo.dotClass}`}
-                            title={statusInfo.label}
-                          />
+                          {isMuted ? (
+                            <span
+                              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full border shrink-0 ${statusInfo.badgeClass}`}
+                            >
+                              {statusInfo.label}
+                            </span>
+                          ) : (
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${statusInfo.dotClass}`}
+                              title={statusInfo.label}
+                            />
+                          )}
                         </div>
-                        <p className="text-xs font-semibold text-slate-900 truncate">
+                        <p
+                          className={`text-xs font-semibold truncate ${
+                            isMuted
+                              ? "line-through text-slate-500"
+                              : "text-slate-900"
+                          }`}
+                        >
                           {appt.patient.name}
                         </p>
                         <p className="text-[11px] text-slate-500 truncate">
